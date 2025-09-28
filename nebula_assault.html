@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Nebula Assault — Complex HTML5 Canvas Game</title>
+  <style>
+    /* Simple reset + full-screen canvas */
+    html,body{height:100%;margin:0;background:#05060a;color:#dfe7ff;font-family:Inter,ui-sans-serif,system-ui,Segoe UI,Roboto,Helvetica,Arial}
+    #wrapper{display:flex;flex-direction:column;height:100%}
+    header{padding:10px 14px;background:linear-gradient(90deg,#071129,#0c1a2a);display:flex;align-items:center;gap:12px}
+    header h1{font-size:16px;margin:0}
+    #ui{display:flex;gap:8px;align-items:center;margin-left:auto}
+    button{background:#0b2a4a;border:1px solid rgba(255,255,255,0.06);color:#dfe7ff;padding:6px 10px;border-radius:8px;cursor:pointer}
+    button.secondary{background:transparent;border:1px solid rgba(255,255,255,0.06)}
+    #gameRow{flex:1;display:flex;align-items:stretch;gap:12px;padding:12px}
+    #canvasWrap{flex:1;background:radial-gradient(circle at 10% 10%,#081025 0%,#02040a 60%);border-radius:12px;padding:8px;display:flex;align-items:center;justify-content:center}
+    canvas{background:transparent;border-radius:8px;display:block;max-width:100%;height:auto}
+    #side{width:320px;min-width:260px;max-width:360px;padding:12px;background:linear-gradient(180deg,#071428,#031124);border-radius:12px}
+    .panel{background:linear-gradient(180deg,rgba(255,255,255,0.02),transparent);padding:10px;border-radius:8px;margin-bottom:10px}
+    .stat{display:flex;justify-content:space-between;margin:6px 0}
+    .muted{color:#9fb0d9;font-size:13px}
+    label{display:block;font-size:12px;margin:4px 0}
+    input[type=range]{width:100%}
+    .footer{font-size:12px;color:#98a9d7;margin-top:8px}
+  </style>
+</head>
+<body>
+  <div id="wrapper">
+    <header>
+      <h1>Nebula Assault</h1>
+      <div id="ui">
+        <button id="startBtn">Start</button>
+        <button id="pauseBtn" class="secondary">Pause</button>
+        <button id="resetBtn" class="secondary">Reset</button>
+      </div>
+    </header>
+
+    <div id="gameRow">
+      <div id="canvasWrap">
+        <canvas id="game" width="1200" height="720"></canvas>
+      </div>
+      <aside id="side">
+        <div class="panel">
+          <div class="stat"><div>Score</div><div id="score">0</div></div>
+          <div class="stat"><div>Lives</div><div id="lives">3</div></div>
+          <div class="stat"><div>Wave</div><div id="wave">0</div></div>
+          <div class="stat"><div>High Score</div><div id="highscore">0</div></div>
+        </div>
+
+        <div class="panel">
+          <strong>Controls</strong>
+          <div class="muted">WASD / Arrow keys to move, Mouse to aim, Left click to shoot, Space for dash, P to pause</div>
+        </div>
+
+        <div class="panel">
+          <strong>Options</strong>
+          <label>Master Volume <input id="vol" type="range" min="0" max="1" step="0.01" value="0.6"></label>
+          <label>Difficulty
+            <select id="difficulty">
+              <option value="1">Normal</option>
+              <option value="1.25">Hard</option>
+              <option value="1.5">Extreme</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="panel">
+          <strong>Upgrades</strong>
+          <div><button id="upgradeFire">Increase Fire Rate (Cost: 200)</button></div>
+          <div style="margin-top:8px"><button id="upgradeShield">Add Shield (Cost: 300)</button></div>
+        </div>
+
+        <div class="footer">Built with canvas — single-file prototype. Open console for debug logs.</div>
+      </aside>
+    </div>
+  </div>
+
+  <script>
+  // Nebula Assault — single-file complex-ish HTML5 Canvas game
+  // Features: player ship with aiming & movement, multiple enemy types, bullets, collisions,
+  // waves/level manager, power-ups, particles, scoring, localStorage highscore, settings
+
+  (() => {
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    let W = canvas.width, H = canvas.height;
+
+    // UI elements
+    const startBtn = document.getElementById('startBtn');
+    const pauseBtn = document.getElementById('pauseBtn');
+    const resetBtn = document.getElementById('resetBtn');
+    const scoreEl = document.getElementById('score');
+    const livesEl = document.getElementById('lives');
+    const waveEl = document.getElementById('wave');
+    const highEl = document.getElementById('highscore');
+    const vol = document.getElementById('vol');
+    const difficultySelect = document.getElementById('difficulty');
+    const upgradeFire = document.getElementById('upgradeFire');
+    const upgradeShield = document.getElementById('upgradeShield');
+
+    // State
+    let running = false;
+    let paused = false;
+    let lastTime = 0;
+    let delta = 0;
+    let settings = { volume: 0.6, difficulty: 1 };
+    let assets = {};
+
+    // Utility
+    const rand = (a,b) => Math.random()*(b-a)+a;
+    const clamp = (v,a,b) => Math.max(a,Math.min(b,v));
+    const dist = (a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+
+    // Input
+    const input = {
+      keys: {}, mouse: {x:0,y:0,down:false}, touches: {}
+    };
+    window.addEventListener('keydown', e=>{input.keys[e.key.toLowerCase()] = true; if(e.key==='p' || e.key==='P') togglePause();});
+    window.addEventListener('keyup', e=>{input.keys[e.key.toLowerCase()] = false;});
+    canvas.addEventListener('mousemove', e=>{const r=canvas.getBoundingClientRect(); input.mouse.x = (e.clientX-r.left)*(canvas.width/r.width); input.mouse.y=(e.clientY-r.top)*(canvas.height/r.height)});
+    canvas.addEventListener('mousedown', e=>{input.mouse.down=true});
+    window.addEventListener('mouseup', e=>{input.mouse.down=false});
+
+    // Touch controls (basic)
+    canvas.addEventListener('touchstart', e=>{e.preventDefault(); const t=e.touches[0]; const r=canvas.getBoundingClientRect(); input.mouse.x=(t.clientX-r.left)*(canvas.width/r.width); input.mouse.y=(t.clientY-r.top)*(canvas.height/r.height); input.mouse.down=true});
+    canvas.addEventListener('touchmove', e=>{e.preventDefault(); const t=e.touches[0]; const r=canvas.getBoundingClientRect(); input.mouse.x=(t.clientX-r.left)*(canvas.width/r.width); input.mouse.y=(t.clientY-r.top)*(canvas.height/r.height)});
+    canvas.addEventListener('touchend', e=>{input.mouse.down=false});
+
+    // Entities
+    class Entity { constructor(x,y){this.x=x;this.y=y;this.dead=false} }
+
+    class Particle extends Entity{
+      constructor(x,y,vx,vy,life,color,size){super(x,y);this.vx=vx;this.vy=vy;this.life=life;this.maxLife=life;this.color=color;this.size=size}
+      update(dt){this.x+=this.vx*dt;this.y+=this.vy*dt;this.life-=dt; if(this.life<=0)this.dead=true}
+      draw(ctx){ctx.save();ctx.globalAlpha = clamp(this.life/this.maxLife,0,1); ctx.beginPath(); ctx.fillStyle=this.color; ctx.arc(this.x,this.y,this.size,0,Math.PI*2); ctx.fill(); ctx.restore()}
+    }
+
+    class Bullet extends Entity{
+      constructor(x,y,angle,speed,owner,damage=1,ttl=2){super(x,y);this.vx=Math.cos(angle)*speed;this.vy=Math.sin(angle)*speed;this.owner=owner;this.damage=damage;this.ttl=ttl}
+      update(dt){this.x+=this.vx*dt;this.y+=this.vy*dt;this.ttl-=dt; if(this.ttl<=0) this.dead=true; if(this.x<-50||this.y<-50||this.x>W+50||this.y>H+50) this.dead=true}
+      draw(ctx){ctx.save();ctx.beginPath();ctx.fillStyle='#ffd9a3';ctx.arc(this.x,this.y,4,0,Math.PI*2);ctx.fill();ctx.restore()}
+    }
+
+    class Player extends Entity{
+      constructor(x,y){super(x,y);this.angle=0;this.speed=260;this.radius=18;this.reload=0;this.fireRate=0.12;this.hp=10;this.maxHp=10;this.lives=3;this.score=0;this.shield=0;this.dashCooldown=0}
+      update(dt){ // movement
+        let vx=0, vy=0;
+        if(input.keys['w']||input.keys['arrowup']) vy-=1;
+        if(input.keys['s']||input.keys['arrowdown']) vy+=1;
+        if(input.keys['a']||input.keys['arrowleft']) vx-=1;
+        if(input.keys['d']||input.keys['arrowright']) vx+=1;
+        const mag = Math.hypot(vx,vy)||1; this.x += (vx/mag) * this.speed * dt; this.y += (vy/mag) * this.speed * dt;
+        // keep on screen
+        this.x = clamp(this.x, 20, W-20); this.y = clamp(this.y, 20, H-20);
+        // angle to mouse
+        const tx = input.mouse.x || W/2; const ty = input.mouse.y || H/2;
+        this.angle = Math.atan2(ty - this.y, tx - this.x);
+        // shooting
+        this.reload -= dt;
+        if(input.mouse.down && this.reload <= 0){ this.reload = this.fireRate; spawnBullet(this.x + Math.cos(this.angle)*22, this.y + Math.sin(this.angle)*22, this.angle, 720, this, 1); }
+        // dash (space)
+        if(input.keys[' '] && this.dashCooldown<=0){ this.dashCooldown = 1.0; const dashSpeed = 420; this.x += Math.cos(this.angle)*dashSpeed*dt*5; this.y += Math.sin(this.angle)*dashSpeed*dt*5; createBurst(this.x,this.y,20); }
+        this.dashCooldown = Math.max(0, this.dashCooldown - dt);
+      }
+      draw(ctx){ctx.save(); ctx.translate(this.x,this.y); ctx.rotate(this.angle);
+        // ship body
+        ctx.beginPath(); ctx.moveTo(20,0); ctx.lineTo(-12,-12); ctx.lineTo(-6,0); ctx.lineTo(-12,12); ctx.closePath(); ctx.fillStyle = '#bfe7ff'; ctx.fill();
+        // shield
+        if(this.shield>0){ctx.beginPath();ctx.arc(0,0,this.radius+8,0,Math.PI*2);ctx.strokeStyle='rgba(170,220,255,0.4)';ctx.lineWidth=4;ctx.stroke()}
+        ctx.restore();
+      }
+      takeDamage(d){ if(this.shield>0){this.shield-=d; if(this.shield<0) this.hp += this.shield; } else this.hp -= d; if(this.hp<=0){ this.lives--; if(this.lives>0){ this.hp=this.maxHp; this.x=W/2; this.y=H/2; this.shield=0; } else { gameOver(); } }}
+    }
+
+    class Enemy extends Entity{
+      constructor(x,y,type=0){super(x,y);this.type=type; this.angle=0; this.speed= (type===2?90: (type===1?140:110)); this.hp = (type===2?40:(type===1?8:3)); this.radius = (type===2?36:(type===1?18:12)); this.reload=0; this.state='idle'; this.target=null}
+      update(dt){ // simple AI
+        const p = world.player;
+        const dx = p.x - this.x; const dy = p.y - this.y; const d = Math.hypot(dx,dy);
+        this.angle = Math.atan2(dy,dx);
+        if(this.type===0){ // kamikaze
+          this.x += Math.cos(this.angle)*this.speed*dt; this.y += Math.sin(this.angle)*this.speed*dt;
+        } else if(this.type===1){ // ranged
+          if(d>220){ this.x += Math.cos(this.angle)*this.speed*dt; this.y += Math.sin(this.angle)*this.speed*dt; }
+          this.reload -= dt; if(this.reload<=0 && d<600){ this.reload = 0.9; spawnBullet(this.x, this.y, this.angle, 340, this, 1); }
+        } else if(this.type===2){ // heavy
+          // slow, but shoots homing missiles (simulate by faster bullets)
+          if(d>300){ this.x += Math.cos(this.angle)*this.speed*dt; this.y += Math.sin(this.angle)*this.speed*dt; }
+          this.reload -= dt; if(this.reload<=0){ this.reload = 1.7; // shotgun burst
+            for(let i=-2;i<=2;i++){ spawnBullet(this.x, this.y, this.angle + i*0.18, 420, this, 2); }
+          }
+        }
+        // die offscreen safety
+        if(this.x<-100||this.y<-100||this.x>W+100||this.y>H+100) this.dead=true;
+      }
+      draw(ctx){ctx.save();ctx.translate(this.x,this.y);ctx.rotate(this.angle);
+        if(this.type===0){ctx.fillStyle='#ffb3b3';ctx.beginPath();ctx.arc(0,0,this.radius,0,Math.PI*2);ctx.fill();}
+        else if(this.type===1){ctx.fillStyle='#ffd7a3';ctx.beginPath();ctx.moveTo(18,0);ctx.lineTo(-10,-10);ctx.lineTo(-6,0);ctx.lineTo(-10,10);ctx.closePath();ctx.fill();}
+        else{ctx.fillStyle='#e6b3ff';ctx.beginPath();ctx.rect(-this.radius,-this.radius,this.radius*2,this.radius*2);ctx.fill();}
+        ctx.restore();}
+      takeDamage(d){this.hp -= d; if(this.hp<=0){ this.dead=true; createExplosion(this.x,this.y,40); world.player.score += (this.type===2?250:(this.type===1?80:30)); }}
+    }
+
+    // World manager
+    const world = { entities: [], bullets: [], particles: [], enemies: [], powerups: [], player: null, wave:0, spawnTimer:0, shopCredits:0 };
+
+    function spawnBullet(x,y,angle,speed,owner,damage=1){ const b = new Bullet(x,y,angle,speed,owner,damage); world.bullets.push(b); }
+    function createBurst(x,y,n){ for(let i=0;i<n;i++){ const a=Math.random()*Math.PI*2; world.particles.push(new Particle(x,y,Math.cos(a)*rand(30,260),Math.sin(a)*rand(30,260),rand(0.3,0.8),'rgba(180,220,255,0.9)',rand(1,3))) } }
+    function createExplosion(x,y,n=30){ for(let i=0;i<n;i++){ const a=Math.random()*Math.PI*2; world.particles.push(new Particle(x,y,Math.cos(a)*rand(40,420),Math.sin(a)*rand(40,420),rand(0.4,1.2),'rgba(255,200,130,0.9)',rand(2,5))) } }
+
+    function spawnEnemy(type,x,y){ const e = new Enemy(x,y,type); world.enemies.push(e); world.entities.push(e); }
+
+    // Level/wave system
+    function startWave(){ world.wave++; waveEl.textContent = world.wave; const difficulty = parseFloat(difficultySelect.value);
+      const count = Math.floor(4 + world.wave*1.4 * difficulty);
+      for(let i=0;i<count;i++){ const t = Math.random()<0.75?0:(Math.random()<0.5?1:2); const side = Math.floor(Math.random()*4);
+        let x = (side===0? -40: side===1? W+40: Math.random()*W);
+        let y = (side===2? -40: side===3? H+40: Math.random()*H);
+        if(side===0 || side===1){ y = Math.random()*H; } else { x = Math.random()*W; }
+        spawnEnemy(t,x,y);
+      }
+    }
+
+    // Collisions & game rules
+    function physicsUpdate(dt){ // bullets vs enemies & player
+      world.bullets.forEach(b=>{
+        if(b.owner instanceof Player){ // player bullet -> enemy collisions
+          world.enemies.forEach(e=>{ if(!e.dead && Math.hypot(e.x-b.x,e.y-b.y) < e.radius+4){ e.takeDamage(b.damage); b.dead=true; } });
+        } else { // enemy bullet -> player
+          const p = world.player; if(Math.hypot(p.x-b.x,p.y-b.y) < p.radius+4){ p.takeDamage(b.damage); b.dead=true }
+        }
+      });
+      // enemies colliding with player
+      world.enemies.forEach(e=>{ const p=world.player; if(Math.hypot(e.x-p.x,e.y-p.y) < e.radius + p.radius){ p.takeDamage(2); e.takeDamage(999); } });
+    }
+
+    function cleanup(){ world.bullets = world.bullets.filter(b=>!b.dead); world.particles = world.particles.filter(p=>!p.dead); world.enemies = world.enemies.filter(e=>!e.dead); world.entities = world.entities.filter(ent=>!ent.dead); }
+
+    // Game loop
+    function loop(ts){ if(!running) return; if(paused){ lastTime = ts; requestAnimationFrame(loop); return; }
+      const dt = Math.min(0.033, (ts - lastTime) / 1000); lastTime = ts;
+      update(dt); draw(); requestAnimationFrame(loop);
+    }
+
+    function update(dt){ // delegate
+      // update player
+      world.player.update(dt);
+      // update enemies
+      world.enemies.forEach(e=>e.update(dt));
+      // update bullets
+      world.bullets.forEach(b=>b.update(dt));
+      // update particles
+      world.particles.forEach(p=>p.update(dt));
+      physicsUpdate(dt);
+      cleanup();
+
+      // spawn control
+      if(world.enemies.length===0){ world.spawnTimer += dt; if(world.spawnTimer>1.2){ startWave(); world.spawnTimer=0; } }
+
+      // simple shop credits per wave
+      if(world.wave>0 && world.shopCredits < world.wave*50) world.shopCredits = Math.min(world.wave*50, world.shopCredits + dt*30);
+
+      // update UI
+      scoreEl.textContent = Math.floor(world.player.score);
+      livesEl.textContent = world.player.lives;
+      highEl.textContent = localStorage.getItem('nebula_high')||0;
+
+      // handle power-up purchases
+      // left as basic: buttons
+    }
+
+    function draw(){ ctx.clearRect(0,0,W,H);
+      // parallax background
+      const t = performance.now()*0.00008;
+      for(let i=0;i<40;i++){ const x = (Math.sin(t*(i%7+1)+(i*2.1))*W/2 + W/2); const y = ((i*53)%H); ctx.globalAlpha = 0.03; ctx.fillStyle = '#67a3ff'; ctx.fillRect((x%W),(y)%H,1,1); }
+      ctx.globalAlpha = 1;
+
+      // draw particles under
+      world.particles.forEach(p=>p.draw(ctx));
+
+      // draw enemies
+      world.enemies.forEach(e=>e.draw(ctx));
+
+      // draw bullets
+      world.bullets.forEach(b=>b.draw(ctx));
+
+      // draw player
+      world.player.draw(ctx);
+
+      // HUD overlay
+      ctx.save(); ctx.fillStyle='rgba(0,0,0,0.16)'; ctx.fillRect(6,6,220,72); ctx.fillStyle='#cfe6ff'; ctx.font='14px monospace'; ctx.fillText('HP: '+Math.floor(world.player.hp)+' / '+world.player.maxHp, 16,26); ctx.fillText('Shield: '+Math.floor(world.player.shield), 16,46); ctx.fillText('Credits: '+Math.floor(world.shopCredits), 16,66); ctx.restore();
+    }
+
+    // Game control functions
+    function initGame(){ // reset world
+      world.entities.length=0; world.bullets.length=0; world.particles.length=0; world.enemies.length=0; world.powerups.length=0; world.wave=0; world.spawnTimer=0; world.shopCredits=0;
+      world.player = new Player(W/2,H/2); world.player.score = 0; world.player.lives = 3; world.player.hp = world.player.maxHp = 10; world.player.fireRate = 0.12; world.player.shield = 0;
+      scoreEl.textContent = '0'; livesEl.textContent = '3'; waveEl.textContent = '0';
+    }
+
+    function startGame(){ if(running) return; running=true; paused=false; lastTime=performance.now(); initGame(); requestAnimationFrame(loop); }
+    function togglePause(){ paused = !paused; pauseBtn.textContent = paused? 'Resume':'Pause'; }
+    function resetGame(){ running=false; initGame(); }
+    function gameOver(){ running=false; // persist highscore
+      const prev = parseInt(localStorage.getItem('nebula_high')||'0',10); if(world.player.score>prev) localStorage.setItem('nebula_high', Math.floor(world.player.score)); alert('Game Over - Score: '+Math.floor(world.player.score)); }
+
+    // UI wiring
+    startBtn.addEventListener('click', ()=>{ startGame(); });
+    pauseBtn.addEventListener('click', ()=>{ togglePause(); });
+    resetBtn.addEventListener('click', ()=>{ if(confirm('Reset game?')){ resetGame(); startGame(); } });
+    vol.addEventListener('input', e=>{ settings.volume = parseFloat(e.target.value); });
+    difficultySelect.addEventListener('change', e=>{ settings.difficulty = parseFloat(e.target.value); });
+    upgradeFire.addEventListener('click', ()=>{ if(world.shopCredits>=200){ world.shopCredits -=200; world.player.fireRate = Math.max(0.04, world.player.fireRate*0.8); alert('Fire rate improved!'); } else alert('Not enough credits'); });
+    upgradeShield.addEventListener('click', ()=>{ if(world.shopCredits>=300){ world.shopCredits -=300; world.player.shield += 6; alert('Shield added!'); } else alert('Not enough credits'); });
+
+    // Resize handling
+    function resize(){ const ratio = Math.min(window.innerWidth-420, 1300); const desiredW = Math.max(800, ratio); canvas.width = desiredW; canvas.height = Math.floor(desiredW*0.6); W = canvas.width; H = canvas.height; }
+    window.addEventListener('resize', resize); resize();
+
+    // Debug spawn (press E to spawn enemy wave)
+    window.addEventListener('keydown', e=>{ if(e.key.toLowerCase()==='e'){ startWave(); } if(e.key.toLowerCase()==='k'){ world.player.score += 1000; } });
+
+    // restore highscore
+    highEl.textContent = localStorage.getItem('nebula_high')||0;
+
+    // small tutorial auto-start when open
+    console.log('Nebula Assault ready — press Start to play.');
+  })();
+  </script>
+</body>
+</html>
